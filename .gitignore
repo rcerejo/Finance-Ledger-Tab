@@ -13,6 +13,28 @@ outputs/*
 !finance_dbt/seeds/*.csv
 *.joblib
 *.validation.txt
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db-*
+*.pdf
+*.ofx
+*.qfx
+*.qif
+*.xlsx
+*.dump
+*.sql.gz
+*.bak
+*.tmp
+*.log
+.env
+.env.*
+!.env.example
+local.env
+*.pem
+*.key
+*.pfx
+*.p12
 
 # dbt generated/local files
 finance_dbt/target/

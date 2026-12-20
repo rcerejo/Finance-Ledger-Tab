@@ -1,0 +1,39 @@
+version: 2
+
+models:
+  - name: tenant_transaction_sources
+    description: One row per source link. Join to transactions by both user_id and transaction_id.
+    columns:
+      - name: lineage_id
+        data_tests: [not_null, unique]
+      - name: source_id
+        data_tests: [not_null]
+  - name: tenant_transactions
+    description: One row per canonical user_id and transaction_id, including pending and removed records.
+    columns:
+      - name: transaction_id
+        data_tests: [not_null, unique]
+      - name: user_id
+        data_tests: [not_null]
+      - name: account_id
+        data_tests: [not_null]
+      - name: amount
+        data_tests: [not_null]
+      - name: transaction_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['posted', 'pending', 'removed']
+  - name: tenant_posted_transactions
+    description: Active posted rows only, with exact signed amounts and nonnegative inflow and outflow.
+    columns:
+      - name: transaction_id
+        data_tests: [not_null, unique]
+  - name: tenant_cash_flow
+    description: One row per tenant, currency, month, rollup type and rollup value; never sum across rollup types.
+    columns:
+      - name: rollup_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['month', 'category', 'merchant']

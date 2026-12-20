@@ -100,12 +100,24 @@ def main() -> None:
         amount="-28.50",
         row_number=2,
     )
+    plaid_bofa_purchase = transaction(
+        source_file="plaid-bofa-fixture.csv",
+        bank="Bank of America",
+        account="9876",
+        account_name="Credit Card",
+        date="2026-01-22",
+        description="Plaid sign convention fixture",
+        amount="-9.99",
+        row_number=1,
+    )
+    plaid_bofa_purchase.source_method = "plaid"
 
     statements = []
     for filename, file_hash, bank, rows in (
         ("statement-january-a.csv", "a" * 64, "Alliant Credit Union", [kroger_first, uber, dividend]),
         ("statement-january-b.csv", "b" * 64, "Alliant Credit Union", [kroger_overlap]),
         ("bofa-january.csv", "c" * 64, "Bank of America", [bofa_purchase, bofa_payment]),
+        ("plaid-bofa-fixture.csv", "d" * 64, "Bank of America", [plaid_bofa_purchase]),
     ):
         statements.append(
             ParsedStatement(
