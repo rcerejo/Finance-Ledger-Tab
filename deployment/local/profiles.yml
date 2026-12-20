@@ -1,0 +1,12 @@
+finance_dbt:
+  target: postgres_local
+  outputs:
+    postgres_local:
+      type: postgres
+      host: db
+      port: 5432
+      user: finance_dbt
+      password: "{{ env_var('DBT_ENV_SECRET_FINANCE_PASSWORD') }}"
+      dbname: finance
+      schema: finance_analytics
+      threads: 1

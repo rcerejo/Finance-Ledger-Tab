@@ -1,0 +1,66 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <script>
+    let args = {};
+    let startedToken;
+    let sdkFailed = false;
+    function send(type, details) {
+      window.parent.postMessage({
+        isStreamlitMessage: true, type: "streamlit:setComponentValue",
+        dataType: "json", value: { type, ...details }
+      }, "*");
+    }
+    function height() {
+      window.parent.postMessage({ isStreamlitMessage: true, type: "streamlit:setFrameHeight", height: 72 }, "*");
+    }
+    window.__tryPlaidLink = function () {
+        const { token, environment } = args;
+        if (!token || environment !== "sandbox" || token === startedToken || (!window.Plaid && !sdkFailed)) return;
+        startedToken = token;
+        let finished = false;
+        function finish(type, details) {
+          if (finished || token !== startedToken || token !== args.token) return;
+          finished = true;
+          send(type, details);
+        }
+        if (sdkFailed) {
+          finish("error", { code: "LINK_SDK_UNAVAILABLE" });
+          return;
+        }
+        try {
+          const handler = window.Plaid.create({
+            token,
+            onSuccess: function (publicToken, metadata) {
+              finish("success", {
+                public_token: publicToken,
+                institution_id: metadata && metadata.institution ? metadata.institution.institution_id : null,
+                institution_name: metadata && metadata.institution ? metadata.institution.name : null
+              });
+            },
+            onExit: function (error) {
+              if (error) finish("error", { code: String(error.error_code || "LINK_ERROR") });
+              else finish("cancel", {});
+            }
+          });
+          handler.open();
+        } catch (_) {
+          finish("error", { code: "LINK_INITIALIZATION_FAILED" });
+        }
+    };
+    window.addEventListener("message", function (event) {
+      if (event.source === window.parent && event.data && event.data.type === "streamlit:render") {
+        args = event.data.disabled ? {} : (event.data.args || {});
+        height();
+        window.__tryPlaidLink();
+      }
+    });
+    window.parent.postMessage({ isStreamlitMessage: true, type: "streamlit:componentReady", apiVersion: 1 }, "*");
+  </script>
+  <script async src="https://cdn.plaid.com/link/v2/stable/link-initialize.js"
+    onload="window.__tryPlaidLink()"
+    onerror="sdkFailed = true; window.__tryPlaidLink()"></script>
+</head>
+<body></body>
+</html>

@@ -1,0 +1,12 @@
+finance_dbt:
+  target: tenant
+  outputs:
+    tenant:
+      type: postgres
+      host: "{{ env_var('FINANCE_DBT_PG_HOST', '127.0.0.1') }}"
+      port: "{{ env_var('FINANCE_DBT_PG_PORT', '5432') | int }}"
+      dbname: "{{ env_var('FINANCE_DBT_PG_DATABASE') }}"
+      user: "{{ env_var('FINANCE_DBT_PG_USER') }}"
+      password: "{{ env_var('DBT_ENV_SECRET_FINANCE_DBT_PG_PASSWORD') }}"
+      schema: "{{ env_var('FINANCE_DBT_PG_SCHEMA', 'finance_analytics') }}"
+      threads: 1

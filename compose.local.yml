@@ -1,0 +1,109 @@
+name: finance-ledger-local
+
+x-build: &build
+  context: .
+  dockerfile: deployment/local/Dockerfile
+
+services:
+  db:
+    image: postgres:16-bookworm
+    environment:
+      POSTGRES_USER: finance_admin
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD: ${FINANCE_ADMIN_PASSWORD:?Set FINANCE_ADMIN_PASSWORD}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+      FINANCE_MIGRATOR_PASSWORD: ${FINANCE_MIGRATOR_PASSWORD:?Set FINANCE_MIGRATOR_PASSWORD}
+      FINANCE_RUNTIME_PASSWORD: ${FINANCE_RUNTIME_PASSWORD:?Set FINANCE_RUNTIME_PASSWORD}
+      FINANCE_DBT_PASSWORD: ${FINANCE_DBT_PASSWORD:?Set FINANCE_DBT_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./deployment/local/bootstrap.sql:/docker-entrypoint-initdb.d/10-finance.sql:ro
+    ports:
+      - "127.0.0.1:${FINANCE_DB_HOST_PORT:-55432}:5432"
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, finance_admin, -d, postgres]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    networks: [database]
+
+  migrate:
+    build: *build
+    command: [python, deployment/local/migrate.py]
+    environment:
+      FINANCE_MIGRATOR_PASSWORD: ${FINANCE_MIGRATOR_PASSWORD:?Set FINANCE_MIGRATOR_PASSWORD}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [database]
+
+  api:
+    build: *build
+    command: [python, -m, uvicorn, "api.dev_server:build_app", --factory, --host, 0.0.0.0, --port, "8000", --no-access-log]
+    environment:
+      FINANCE_DATABASE_URL: "postgresql+psycopg://finance_runtime:${FINANCE_RUNTIME_PASSWORD:?Set FINANCE_RUNTIME_PASSWORD}@db:5432/finance"
+      FINANCE_TOKEN_VAULT_DIR: /var/lib/finance/vault
+      PLAID_TOKEN_VAULT_KEY: ${PLAID_TOKEN_VAULT_KEY:?Set PLAID_TOKEN_VAULT_KEY}
+      PLAID_ENV: sandbox
+      PLAID_CLIENT_ID: ${PLAID_CLIENT_ID:-}
+      PLAID_SECRET: ${PLAID_SECRET:-}
+    volumes:
+      - token_vault:/var/lib/finance/vault
+    ports:
+      - "127.0.0.1:${FINANCE_API_HOST_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/openapi.json', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    networks: [database, frontend]
+
+  ui:
+    build: *build
+    command: [python, -m, streamlit, run, app/multi_user_streamlit.py, --server.headless=true, --server.address=0.0.0.0, --server.port=8501, --browser.gatherUsageStats=false]
+    environment:
+      FINANCE_API_URL: http://api:8000
+      PLAID_ENV: sandbox
+    ports:
+      - "127.0.0.1:${FINANCE_UI_HOST_PORT:-8501}:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [frontend]
+
+  dbt:
+    profiles: [tools]
+    build:
+      <<: *build
+      target: dbt
+    environment:
+      DBT_ENV_SECRET_FINANCE_PASSWORD: ${FINANCE_DBT_PASSWORD:?Set FINANCE_DBT_PASSWORD}
+      DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+    entrypoint: [dbt]
+    command: [build, --project-dir, finance_dbt, --profiles-dir, deployment/local, --vars, "{tenant_reader_roles: [finance_runtime]}"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks: [database]
+
+  test:
+    profiles: [tools]
+    build: *build
+    environment:
+      FINANCE_TEST_POSTGRES_URL: "postgresql+psycopg://finance_runtime:${FINANCE_RUNTIME_PASSWORD:?Set FINANCE_RUNTIME_PASSWORD}@db:5432/finance_test"
+    command: [python, -m, pytest, -q]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks: [database]
+
+networks:
+  database:
+  frontend:
+
+volumes:
+  postgres_data:
+  token_vault:

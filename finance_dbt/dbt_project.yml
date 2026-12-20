@@ -16,12 +16,31 @@ clean-targets:
 models:
   finance_dbt:
     staging:
+      +enabled: "{{ target.type == 'sqlite' }}"
       +materialized: view
     intermediate:
+      +enabled: "{{ target.type == 'sqlite' }}"
       +materialized: view
     marts:
+      +enabled: "{{ target.type == 'sqlite' }}"
       +materialized: table
+    tenant:
+      +enabled: "{{ target.type == 'postgres' }}"
+      +materialized: view
+      +post-hook: "alter view {{ this }} set (security_invoker = true)"
+      +grants:
+        select: "{{ var('tenant_reader_roles', []) }}"
 
 seeds:
   finance_dbt:
+    +enabled: "{{ target.type == 'sqlite' }}"
     +quote_columns: false
+
+data_tests:
+  finance_dbt:
+    no_duplicate_transactions:
+      +enabled: "{{ target.type == 'sqlite' }}"
+    valid_transaction_signs:
+      +enabled: "{{ target.type == 'sqlite' }}"
+    tenant:
+      +enabled: "{{ target.type == 'postgres' }}"

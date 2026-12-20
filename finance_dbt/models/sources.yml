@@ -2,6 +2,8 @@ version: 2
 
 sources:
   - name: raw
+    config:
+      enabled: "{{ target.type == 'sqlite' }}"
     description: Raw ingestion tables loaded by bank_statement_parser.py.
     schema: main
     tables:
@@ -10,31 +12,42 @@ sources:
         columns:
           - name: file_id
             tests:
-              - not_null
-              - unique
+              - not_null: &sqlite_source_test
+                  config:
+                    enabled: "{{ target.type == 'sqlite' }}"
+              - unique: *sqlite_source_test
           - name: file_hash
             tests:
-              - not_null
-              - unique
+              - not_null: *sqlite_source_test
+              - unique: *sqlite_source_test
           - name: parse_status
             tests:
-              - not_null
+              - not_null: *sqlite_source_test
           - name: validation_status
             tests:
-              - not_null
+              - not_null: *sqlite_source_test
       - name: raw_transactions
         description: Raw parsed transaction rows from statement files.
         columns:
           - name: transaction_id
             tests:
-              - not_null
-              - unique
+              - not_null: *sqlite_source_test
+              - unique: *sqlite_source_test
           - name: file_id
             tests:
-              - not_null
+              - not_null: *sqlite_source_test
           - name: transaction_date
             tests:
-              - not_null
+              - not_null: *sqlite_source_test
           - name: amount
             tests:
-              - not_null
+              - not_null: *sqlite_source_test
+  - name: platform
+    config:
+      enabled: "{{ target.type == 'postgres' }}"
+    description: Tenant-scoped PostgreSQL application tables; separate from legacy SQLite sources.
+    schema: '{{ env_var("FINANCE_PLATFORM_SCHEMA", "public") }}'
+    tables:
+      - name: financial_transactions
+      - name: financial_accounts
+      - name: transaction_sources

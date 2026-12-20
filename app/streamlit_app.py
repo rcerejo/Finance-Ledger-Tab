@@ -2,10 +2,15 @@ from __future__ import annotations
 
 import sqlite3
 import os
+import hashlib
+import json
 import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
+from contextlib import closing
 from pathlib import Path
 
 import pandas as pd
@@ -23,7 +28,8 @@ from ingestion.upload_workflow import (
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_DB = ROOT / "outputs" / "finance_raw.sqlite"
+configured_db = Path(os.environ.get("FINANCE_DB_PATH", "outputs/finance_raw.sqlite")).expanduser()
+DEFAULT_DB = configured_db if configured_db.is_absolute() else ROOT / configured_db
 MAX_TOTAL_UPLOAD_BYTES = 50 * 1024 * 1024
 
 
@@ -133,6 +139,133 @@ def rebuild_analytics(db_path: Path) -> None:
                 raise RuntimeError(f"dbt {command} failed:\n{detail[-6000:]}")
 
     run_forecasts(db_path, ForecastConfig())
+
+
+def plaid_local_status(port: int) -> dict[str, object] | None:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1) as response:
+            value = json.loads(response.read().decode("utf-8"))
+            return value if isinstance(value, dict) else None
+    except (OSError, TimeoutError, ValueError):
+        return None
+
+
+def plaid_local_post(port: int, path: str, payload: dict[str, object] | None = None) -> dict[str, object]:
+    origin = f"http://127.0.0.1:{port}"
+    request = urllib.request.Request(
+        f"{origin}{path}",
+        data=json.dumps(payload or {}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Origin": origin},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            value = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        try:
+            value = json.loads(exc.read().decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise RuntimeError("The local Plaid service rejected the request.") from None
+        raise RuntimeError(str(value.get("message") or "The local Plaid service rejected the request.")) from None
+    except (OSError, TimeoutError, ValueError) as exc:
+        raise RuntimeError("Could not reach the local Plaid service.") from exc
+    if not isinstance(value, dict):
+        raise RuntimeError("The local Plaid service returned an invalid response.")
+    return value
+
+
+def plaid_connections(db_path: Path) -> list[tuple[str, str, str, str | None]]:
+    if not db_path.exists():
+        return []
+    with closing(sqlite3.connect(db_path)) as connection:
+        exists = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'plaid_connections'"
+        ).fetchone()
+        if not exists:
+            return []
+        return connection.execute(
+            "SELECT item_id, institution_name, sync_status, last_sync_at "
+            "FROM plaid_connections ORDER BY institution_name, connected_at"
+        ).fetchall()
+
+
+def render_plaid_controls(db_path: Path) -> None:
+    port = int(os.environ.get("PLAID_LOCAL_PORT", "8765"))
+    with st.expander("Connect a bank with Plaid", expanded=False):
+        st.caption(
+            "Plaid Link handles bank authorization. API secrets stay in the local connector process; "
+            "access tokens are stored in the OS credential vault. Transactions are written to this SQLite database."
+        )
+        st.warning(
+            "Connecting shares authorized account and transaction data with Plaid. The local SQLite database "
+            "is not encrypted by this app; keep this app on your own computer and do not publish or share its database."
+        )
+        status = plaid_local_status(port)
+        if status is None:
+            st.info(
+                "Start the local Plaid connector in a second PowerShell window. "
+                "Setup steps are in the README under Plaid connection."
+            )
+            return
+
+        database_id = hashlib.sha256(str(db_path.resolve()).casefold().encode("utf-8")).hexdigest()[:12]
+        if status.get("database_id") != database_id:
+            st.error("The Plaid connector and dashboard point to different SQLite files. Use the same database path for both.")
+            return
+
+        environment = str(status.get("environment", "sandbox"))
+        st.caption(f"Plaid environment: {environment.title()}")
+        if not status.get("ready"):
+            st.warning("The local connector is running, but Plaid credentials are not configured in its terminal.")
+        else:
+            st.link_button("Connect a bank account", f"http://127.0.0.1:{port}/", use_container_width=True)
+
+        connections = plaid_connections(db_path)
+        if not connections:
+            st.caption("No bank connections are saved in this database yet.")
+            return
+
+        st.subheader("Connected institutions")
+        for item_id, institution_name, sync_status, last_sync_at in connections:
+            label = f"{institution_name} · {str(sync_status).replace('_', ' ')}"
+            if last_sync_at:
+                label += f" · synced {last_sync_at[:16].replace('T', ' ')} UTC"
+            with st.container(border=True):
+                st.write(label)
+                if st.button(
+                    "Disconnect and delete Plaid transactions",
+                    key=f"plaid-disconnect-{item_id}",
+                    disabled=not status.get("ready"),
+                ):
+                    try:
+                        plaid_local_post(port, "/api/disconnect", {"item_id": item_id})
+                        with st.spinner("Refreshing analytics after disconnect..."):
+                            rebuild_analytics(db_path)
+                        st.cache_data.clear()
+                        st.success("Disconnected; the connection's locally stored transactions were deleted.")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(str(exc))
+
+        if status.get("ready") and st.button("Sync connected bank transactions", use_container_width=True):
+            try:
+                with st.spinner("Syncing transaction changes from Plaid..."):
+                    result = plaid_local_post(port, "/api/sync")
+                    rebuild_analytics(db_path)
+                summaries = [
+                    f"{row.get('institution_name', 'Institution')}: {row.get('status', 'unknown')} "
+                    f"(+{row.get('added', 0)} / ~{row.get('modified', 0)} / -{row.get('removed', 0)})"
+                    for row in result.get("results", [])
+                ]
+                st.session_state["plaid_sync_message"] = "; ".join(summaries) or "No connections needed syncing."
+                st.cache_data.clear()
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Plaid sync or analytics refresh failed: {exc}")
+
+        sync_message = st.session_state.pop("plaid_sync_message", None)
+        if sync_message:
+            st.success(sync_message)
 
 
 def render_statement_uploader(db_path: Path) -> None:
@@ -281,6 +414,7 @@ def main() -> None:
     if analytics_message:
         st.success(analytics_message)
 
+    render_plaid_controls(db_path)
     render_statement_uploader(db_path)
 
     if not db_path.exists():

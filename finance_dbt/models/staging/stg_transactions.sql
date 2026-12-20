@@ -13,12 +13,12 @@ select
     trim(merchant_name) as parser_merchant_name,
     cast(amount as real) as raw_amount,
     case
-        when bank_name = 'Bank of America' then cast(amount as real) * -1
+        when bank_name = 'Bank of America' and parser_method != 'plaid' then cast(amount as real) * -1
         else cast(amount as real)
     end as amount,
     case
-        when bank_name = 'Bank of America' and amount > 0 then 'debit'
-        when bank_name = 'Bank of America' and amount < 0 then 'credit'
+        when bank_name = 'Bank of America' and parser_method != 'plaid' and amount > 0 then 'debit'
+        when bank_name = 'Bank of America' and parser_method != 'plaid' and amount < 0 then 'credit'
         when amount < 0 then 'debit'
         when amount > 0 then 'credit'
         else 'zero'
